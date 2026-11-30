@@ -12,10 +12,8 @@ contract lechan42 {
     address public owner;
 
     mapping(address => uint256) public balanceOf;
-    mapping(address => mapping(address => uint256)) public allowance;
 
-    event Transfer(address indexed from, address indexed to, uint256 value);
-    event Approval(address indexed owner, address indexed spender, uint256 value);
+    event Transfer(address indexed _from, address indexed _to, uint256 _value);
 
     constructor() {
         owner = msg.sender;
@@ -25,36 +23,15 @@ contract lechan42 {
         emit Transfer(address(0), msg.sender, initialSupply);
     }
 
-    /// @notice Send `value` tokens from the caller to `to`
-    function transfer(address to, uint256 value) external returns (bool) {
-        _transfer(msg.sender, to, value);
-        return true;
-    }
+    function transfer(address _to, uint256 _value) public returns (bool success) {
+        require(_to != address(0), "lechan92: transfer to zero address"); 
+        require(balanceOf[msg.sender] >= _value, "lechan42: balance too low");
+        balanceOf[msg.sender] -= _value;
+        balanceOf[_to] += _value;
 
-    /// @notice Allow `spender` to spend up to `value` tokens on the caller's behalf
-    function approve(address spender, uint256 value) external returns (bool) {
-        require(spender != address(0), "LC42: approve to zero address");
-        allowance[msg.sender][spender] = value;
-        emit Approval(msg.sender, spender, value);
-        return true;
-    }
+        emit Transfer(msg.sender, _to, _value);
 
-    /// @notice Move `value` tokens from `from` to `to` using the caller's allowance
-    function transferFrom(address from, address to, uint256 value) external returns (bool) {
-        uint256 allowed = allowance[from][msg.sender];
-        require(allowed >= value, "LC42: insufficient allowance");
-        if (allowed != type(uint256).max) {
-            allowance[from][msg.sender] = allowed - value;
-        }
-        _transfer(from, to, value);
         return true;
-    }
+   }
 
-    function _transfer(address from, address to, uint256 value) internal {
-        require(to != address(0), "LC42: transfer to zero address");
-        require(balanceOf[from] >= value, "LC42: insufficient balance");
-        balanceOf[from] -= value;
-        balanceOf[to] += value;
-        emit Transfer(from, to, value);
-    }
 }
