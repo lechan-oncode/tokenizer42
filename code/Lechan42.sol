@@ -4,7 +4,7 @@ pragma solidity ^0.8.20;
 /// @title lechan42 (LC42)
 /// @notice A BEP-20 token for the 42 Tokenizer project
 
-contract lechan42 {
+contract Lechan42 {
     string public name = "lechan42";
     string public symbol = "LC42";
     uint8 public constant decimals = 18;
