@@ -240,23 +240,65 @@ abstract contract UserMultisig is Context {
     error NotHolderOrGuardian(address caller);
     error AlreadyApprovedTransfer(uint256 id, address guardian);
     error NotEnoughGuardianApproval(uint256 id, uint256 have, uint256 need);
+    error RequestExpired(uint256 id);
+    error RemovalNeedsZero();
+    error NoPendingChange(address holder);
+    error AlreadyApprovedChange(address holder, address guardian);
+    error ChangeNotReady(uint256 approvals, uint256 required, uint256 readyAt);
     uint256 public constant MAX_GUARDIANS = 5;
-    struct GuardianConfig { address[] guardians; uint256 required; uint256 limit; }
-    struct TransferRequest { address holder; address to; uint256 value; uint256 required; uint256 approvals; bool done; }
+    uint256 public constant GUARDIAN_CHANGE_DELAY = 7 days;
+    struct GuardianConfig {
+        address[] guardians;
+        uint256 required;
+        uint256 limit;
+        uint256 epoch;         // +1 at every guardian change: old requests die
+    }
+    struct TransferRequest {
+        address holder;
+        address to;
+        uint256 value;
+        uint256 required;      // snapshot
+        uint256 approvals;
+        uint256 epoch;         // holder's epoch when created
+        bool done;
+    }
+
+    struct GuardianChange {
+        address[] guardians;   // the NEW list (empty = remove protection)
+        uint256 required;
+        uint256 limit;
+        uint256 approvals;     // yes votes from CURRENT guardians
+        uint256 proposedAt;    // 0 = nothing pending
+        uint256 nonce;         // new proposal = fresh votes
+    }
     TransferRequest[] public transferRequests;
     mapping(address => uint256) public escrowedOf;
     mapping(uint256 => mapping(address => bool)) public guardianApproved;
     mapping(address => GuardianConfig) internal guardianConfig;
     mapping(address => mapping(address => bool)) public isGuardianOf;
-    event GuardiansSet(address indexed holder, address[] guardians, uint256 required, uint256 limit);
+    mapping(address => GuardianChange) internal guardianChange;
+    mapping(address => mapping(uint256 => mapping(address => bool))) public guardianChangeApproved; // [holder][nonce][guardian]
+    mapping(address => uint256) public guardianChangeNonce;
+    event GuardiansSet(address indexed holder, address[] guardians, uint256 required, uint256 limit, uint256 epoch);
     event TransferRequested(uint256 indexed id, address indexed holder, address indexed to, uint256 value);
     event TransferApproved(uint256 indexed id, address indexed guardian);
     event TransferExecuted(uint256 indexed id);
     event TransferCancelled(uint256 indexed id);
+    event GuardianChangeProposed(address indexed holder, uint256 nonce);
+    event GuardianChangeApproved(address indexed holder, uint256 nonce, address indexed guardian);
+    event GuardianChangeCancelled(address indexed holder, uint256 nonce, address indexed by);
+    event EscrowRefunded(address indexed holder, uint256 value);
     function hasGuardian(address _holder) public view returns (bool) { return guardianConfig[_holder].guardians.length > 0; }
-    function getGuardian(address _holder) external view returns (address[] memory guardians, uint256 required, uint256 limit) {
+    function getGuardian(address _holder) external view returns (address[] memory guardians, uint256 required, uint256 limit, uint256 epoch) {
         GuardianConfig storage c = guardianConfig[_holder];
-        return (c.guardians, c.required, c.limit);
+        return (c.guardians, c.required, c.limit, c.epoch);
+    }
+
+    function getGuardianChange(address _holder)
+        external view returns (address[] memory guardians, uint256 required, uint256 limit, uint256 approvals, uint256 proposedAt, uint256 nonce)
+    {
+        GuardianChange storage p = guardianChange[_holder];
+        return (p.guardians, p.required, p.limit, p.approvals, p.proposedAt, p.nonce);
     }
     function setGuardian(address[] calldata _guardians, uint256 _required, uint256 _limit) external {
         if (hasGuardian(_msgSender())) revert GuardiansAlreadySet(_msgSender());
@@ -284,7 +326,15 @@ abstract contract UserMultisig is Context {
         c.guardians = _guardians;
         c.required = _required;
         c.limit = _limit;
-        emit GuardiansSet(_holder, _guardians, _required, _limit);
+        c.epoch += 1;                                        // every pending request dies
+        emit GuardiansSet(_holder, _guardians, _required, _limit, c.epoch);
+
+        uint256 locked = escrowedOf[_holder];                // refund ALL locked tokens
+        if (locked > 0) {
+            escrowedOf[_holder] = 0;
+            emit EscrowRefunded(_holder, locked);
+            _escrowMove(address(this), _holder, locked);     // O(1): one move, no loop
+        }
     }
     function _checkGuardianLimit(address _from, uint256 _value) internal view {
         if (hasGuardian(_from)) {
@@ -299,7 +349,8 @@ abstract contract UserMultisig is Context {
         if (_value == 0) revert ZeroValue();
         id = transferRequests.length;
         transferRequests.push(TransferRequest({holder: _msgSender(), to: _to, value: _value,
-            required: guardianConfig[_msgSender()].required, approvals: 0, done: false}));
+            required: guardianConfig[_msgSender()].required, approvals: 0,
+            epoch: guardianConfig[_msgSender()].epoch, done: false}));
         escrowedOf[_msgSender()] += _value;
         emit TransferRequested(id, _msgSender(), _to, _value);
         _escrowMove(_msgSender(), address(this), _value);
@@ -308,6 +359,7 @@ abstract contract UserMultisig is Context {
         if (_id >= transferRequests.length) revert UnknownRequest(_id);
         r = transferRequests[_id];
         if (r.done) revert RequestClosed(_id);
+        if (r.epoch != guardianConfig[r.holder].epoch) revert RequestExpired(_id);   // already refunded
     }
     function approveTransfer(uint256 _id) external {
         TransferRequest storage r = _liveRequest(_id);
@@ -333,6 +385,63 @@ abstract contract UserMultisig is Context {
         escrowedOf[r.holder] -= r.value;
         emit TransferCancelled(_id);
         _escrowMove(address(this), r.holder, r.value);
+    }
+
+    // ----- Changing (or removing) guardians -----
+
+    /// Holder proposes a new setup. Empty list = remove protection (then 0, 0).
+    function proposeGuardianChange(address[] calldata _guardians, uint256 _required, uint256 _limit) external {
+        if (!hasGuardian(_msgSender())) revert NoGuardian(_msgSender());
+        if (_guardians.length == 0) {
+            if (_required != 0 || _limit != 0) revert RemovalNeedsZero();
+        } else {
+            _validateGuardians(_msgSender(), _guardians, _required, _limit);
+        }
+        uint256 nonce = ++guardianChangeNonce[_msgSender()];   // old votes don't count
+        GuardianChange storage p = guardianChange[_msgSender()];
+        p.guardians = _guardians;
+        p.required = _required;
+        p.limit = _limit;
+        p.approvals = 0;
+        p.proposedAt = block.timestamp;
+        p.nonce = nonce;
+        emit GuardianChangeProposed(_msgSender(), nonce);
+    }
+
+    /// A CURRENT guardian of `_holder` approves the pending change.
+    function approveGuardianChange(address _holder) external {
+        GuardianChange storage p = guardianChange[_holder];
+        if (p.proposedAt == 0) revert NoPendingChange(_holder);
+        if (!isGuardianOf[_holder][_msgSender()]) revert NotGuardian(_msgSender());
+        if (guardianChangeApproved[_holder][p.nonce][_msgSender()]) revert AlreadyApprovedChange(_holder, _msgSender());
+        guardianChangeApproved[_holder][p.nonce][_msgSender()] = true;
+        p.approvals += 1;
+        emit GuardianChangeApproved(_holder, p.nonce, _msgSender());
+    }
+
+    /// Holder or any current guardian cancels (a guardian stops a thief waiting out 7 days).
+    function cancelGuardianChange(address _holder) external {
+        GuardianChange storage p = guardianChange[_holder];
+        if (p.proposedAt == 0) revert NoPendingChange(_holder);
+        if (_msgSender() != _holder && !isGuardianOf[_holder][_msgSender()]) revert NotHolderOrGuardian(_msgSender());
+        emit GuardianChangeCancelled(_holder, p.nonce, _msgSender());
+        delete guardianChange[_holder];
+    }
+
+    /// Apply: enough current guardians approved, OR 7 days passed (lost guardian keys).
+    function executeGuardianChange() external {
+        GuardianChange storage p = guardianChange[_msgSender()];
+        if (p.proposedAt == 0) revert NoPendingChange(_msgSender());
+        uint256 need = guardianConfig[_msgSender()].required;
+        uint256 readyAt = p.proposedAt + GUARDIAN_CHANGE_DELAY;
+        if (p.approvals < need && block.timestamp < readyAt) revert ChangeNotReady(p.approvals, need, readyAt);
+
+        address[] memory newGuardians = p.guardians;   // copy BEFORE delete
+        uint256 newRequired = p.required;
+        uint256 newLimit = p.limit;
+        delete guardianChange[_msgSender()];
+
+        _applyGuardians(_msgSender(), newGuardians, newRequired, newLimit);
     }
 }
 
