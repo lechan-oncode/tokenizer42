@@ -1,0 +1,7 @@
+module.exports = [
+  [
+    "0xb3D98F917269f6a3fB57a5F1Fe7c9ef4C92a238c",
+    "0x6fbc9b22009Dd67BDd7807c1D9cb593cDb8Bd6c5",
+    "0x0ae888485F30aDe11A657E06eE55d5B864F53AAB",
+  ],
+];

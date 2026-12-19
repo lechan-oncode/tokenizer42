@@ -1,16 +1,15 @@
 const { ethers } = require("hardhat");
 
 async function main() {
+  const signers = [process.env.SIGNER_1, process.env.SIGNER_2, process.env.SIGNER_3];
   const [deployer] = await ethers.getSigners();
-  console.log("Deploying with account:", deployer.address);
+  console.log("Deployer:", deployer.address);
+  console.log("Signers: ", signers);
 
-  const token = await ethers.deployContract("Lechan42");  // runs the constructor
-  await token.waitForDeployment();                         // waits until it's mined in a block
+  const token = await ethers.deployContract("Lechan42", [signers]);
+  await token.waitForDeployment();
 
   console.log("Lechan42 deployed to:", await token.getAddress());
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+main().catch((e) => { console.error(e); process.exitCode = 1; });
