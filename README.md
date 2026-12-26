@@ -74,14 +74,14 @@ Only `Lechan42` is deployed. The compiler copies its parents into it.
 
 ```bash
 npm install
-npx hardhat compile
-npx hardhat test                                  # 30 passing
+npm run compile
+npm run test                                  # 30 passing
 ```
 
 Deploy and verify (needs `.env` with `PRIVATE_KEY`, `SIGNER_1..3`, `ETHERSCAN_API_KEY`):
 ```bash
-npx hardhat run deployment/deploy.js --network bscTestnet
-npx hardhat verify --network bscTestnet --constructor-args deployment/arguments.js <ADDRESS>
+npm hardhat run deployment/deploy.js --network bscTestnet
+npm hardhat verify --network bscTestnet --constructor-args deployment/arguments.js <ADDRESS>
 ```
 
 `.env` is in `.gitignore`. Private keys are never committed.
